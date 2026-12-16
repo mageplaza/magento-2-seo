@@ -30,7 +30,6 @@ use Magento\Bundle\Pricing\Price\FinalPrice as BundleFinalPrice;
 use Magento\Catalog\Model\ResourceModel\Product as ProductResource;
 use Magento\Catalog\Model\ResourceModel\Product\Attribute\Collection as AttributeCollection;
 use Magento\Catalog\Model\ResourceModel\Product\Collection as ProductCollection;
-use Magento\CatalogInventory\Api\Data\StockItemInterface;
 use Magento\ConfigurableProduct\Model\Product\Type\Configurable;
 use Magento\Downloadable\Model\Product\Type as DownloadableType;
 use Magento\Eav\Model\Entity\Attribute\AbstractAttribute;
@@ -414,11 +413,6 @@ class SeoRenderProductTest extends TestCase
         $attributeCollection->method('getColumnValues')->willReturn(['price', 'special_price']);
         $this->attributeCollectionFactoryMock->method('create')->willReturn($attributeCollection);
 
-        $stockItem = $this->createStub(StockItemInterface::class);
-        $stockItem->method('getQty')->willReturn(8.0);
-        $this->stockStateMock->method('getStockItem')->willReturn($stockItem);
-        $this->sourceItemsMock->method('execute')->willReturn([]);
-
         $reviews = $this->createMock(ReviewCollection::class);
         foreach (['addStatusFilter', 'addEntityFilter', 'addStoreFilter', 'addRateVotes', 'setDateOrder'] as $method) {
             $reviews->method($method)->willReturnSelf();
@@ -453,7 +447,7 @@ class SeoRenderProductTest extends TestCase
         $this->assertSame(['@type' => 'Brand', 'name' => 'Acme'], $data['brand']);
         $this->assertEquals(19.9, $data['offers']['price']);
         $this->assertSame('USD', $data['offers']['priceCurrency']);
-        $this->assertEquals(8, $data['offers']['itemOffered']);
+        $this->assertArrayNotHasKey('itemOffered', $data['offers']);
         $this->assertSame('http://schema.org/InStock', $data['offers']['availability']);
         $this->assertArrayNotHasKey('priceValidUntil', $data['offers']);
         $this->assertArrayNotHasKey('shippingDetails', $data['offers']);
@@ -462,16 +456,33 @@ class SeoRenderProductTest extends TestCase
         $this->assertArrayNotHasKey('aggregateRating', $data);
     }
 
-    public function testShowProductStructuredDataFallsBackToImageHelperWhenProductHasNoImage(): void
+    #[DataProvider('missingImageProvider')]
+    public function testShowProductStructuredDataOmitsImageWhenProductHasNoImage(?string $image): void
     {
-        [$render] = $this->buildProductFlow(['product' => ['image' => null, 'description' => null]]);
-        $this->imageHelperMock->method('init')->willReturnSelf();
-        $this->imageHelperMock->method('getUrl')->willReturn('https://shop.test/placeholder.png');
+        [$render] = $this->buildProductFlow(['product' => ['image' => $image, 'description' => null]]);
+        $this->imageHelperMock->expects($this->never())->method('getUrl');
 
         $data = $this->extractJson($render->showProductStructuredData());
 
-        $this->assertSame('https://shop.test/placeholder.png', $data['image']);
+        $this->assertArrayNotHasKey('image', $data);
         $this->assertSame('', $data['description']);
+    }
+
+    public static function missingImageProvider(): array
+    {
+        return [
+            'no image' => [null],
+            'no_selection' => ['no_selection'],
+        ];
+    }
+
+    public function testShowProductStructuredDataOmitsModelKeyWhenValueIsEmpty(): void
+    {
+        [$render] = $this->buildProductFlow(['rich' => ['model_value' => 'color', 'model_name' => 'gtin13']]);
+
+        $data = $this->extractJson($render->showProductStructuredData());
+
+        $this->assertArrayNotHasKey('gtin13', $data);
     }
 
     public function testShowProductStructuredDataMarksUnavailableProductOutOfStock(): void
@@ -519,6 +530,9 @@ class SeoRenderProductTest extends TestCase
             'custom date is passed through' => ['custom', null, '2026-12-31', '2026-12-31'],
             'special_to_date wins over type' => ['7days', '2026-05-05 00:00:00', null, '2026-05-05 00:00:00'],
             'special_to_date wins over none' => ['none', '2026-05-05 00:00:00', null, '2026-05-05 00:00:00'],
+            'special_to_date today is kept' => ['none', '2026-01-01 00:00:00', null, '2026-01-01 00:00:00'],
+            'past special_to_date falls back to type' => ['7days', '2025-12-31 00:00:00', null, '2026-01-08'],
+            'past special_to_date with none is omitted' => ['none', '2025-12-31 00:00:00', null, null],
         ];
     }
 
@@ -559,6 +573,15 @@ class SeoRenderProductTest extends TestCase
         $this->assertSame($expectedBrand, $data['brand']['name']);
     }
 
+    public function testShowProductStructuredDataOmitsBrandWhenAttributeHasNoValue(): void
+    {
+        [$render] = $this->buildProductFlow(['rich' => ['brand' => 'color']]);
+
+        $data = $this->extractJson($render->showProductStructuredData());
+
+        $this->assertArrayNotHasKey('brand', $data);
+    }
+
     /**
      * @return array<string, array{0: string, 1: ?string, 2: string}>
      */
@@ -566,7 +589,6 @@ class SeoRenderProductTest extends TestCase
     {
         return [
             'attribute value' => ['manufacturer', null, 'Acme'],
-            'attribute without value falls back to Brand' => ['color', null, 'Brand'],
             'meta_title from registry' => ['meta_title', 'Registry title', 'Registry title'],
             'meta_title from product' => ['meta_title', null, 'Product meta title'],
         ];
@@ -612,6 +634,32 @@ class SeoRenderProductTest extends TestCase
             ],
             $data['aggregateRating']
         );
+    }
+
+    public function testShowProductStructuredDataDoesNotQuerySalableQuantity(): void
+    {
+        [$render] = $this->buildProductFlow();
+        $this->sourceItemsMock->expects($this->never())->method('execute');
+        $this->salableQuantityMock->expects($this->never())->method('execute');
+
+        $data = $this->extractJson($render->showProductStructuredData());
+
+        $this->assertSame('Product', $data['@type']);
+    }
+
+    public function testShowProductStructuredDataSkipsReviewsWithoutAuthorName(): void
+    {
+        $reviews = [
+            new DataObject(['nickname' => 'Ann', 'rating_votes' => new DataObject([])]),
+            new DataObject(['nickname' => null, 'rating_votes' => new DataObject([])]),
+            new DataObject(['nickname' => '', 'rating_votes' => new DataObject([])]),
+        ];
+        [$render] = $this->buildProductFlow(['reviews' => $reviews]);
+
+        $data = $this->extractJson($render->showProductStructuredData());
+
+        $this->assertCount(1, $data['review']);
+        $this->assertSame('Ann', $data['review'][0]['author']['name']);
     }
 
     public function testShowProductStructuredDataLetsListenersModifyPayload(): void

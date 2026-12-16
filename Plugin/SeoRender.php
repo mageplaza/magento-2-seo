@@ -24,7 +24,6 @@ use Magento\Catalog\Model\ResourceModel\Product\Attribute\CollectionFactory;
 use Magento\CatalogInventory\Api\Data\StockItemInterface;
 use Magento\CatalogInventory\Api\StockRegistryInterface;
 use Magento\CatalogInventory\Model\Stock\StockItemRepository;
-use Magento\ConfigurableProduct\Model\Product\Type\Configurable;
 use Magento\Framework\App\Request\Http;
 use Magento\Framework\DataObject;
 use Magento\Framework\Event\Manager;
@@ -371,39 +370,6 @@ class SeoRender
 
                 $product      = $this->productFactory->create()->load($productId);
                 $availability = $product->isAvailable() ? 'InStock' : 'OutOfStock';
-                $stockItem    = $this->stockState->getStockItem(
-                    $product->getId(),
-                    $product->getStore()->getWebsiteId()
-                );
-
-                if ($this->sourceItemsBySku->execute($product->getSku())) {
-                    $stockQty        = 0;
-                    $websiteCode     = $this->_storeManager->getWebsite()->getCode();
-                    $assignedStockId = $this->assignedStock->execute($websiteCode);
-
-                    if ($product->getTypeId() === Configurable::TYPE_CODE) {
-                        $typeInstance           = $product->getTypeInstance();
-                        $childProductCollection = $typeInstance->getUsedProducts($product);
-                        foreach ($childProductCollection as $childProduct) {
-                            $qty = $this->salableQuantity->execute($childProduct->getSku());
-                            foreach ($qty as $value) {
-                                if ($value['stock_id'] == $assignedStockId) {
-                                    $stockQty += isset($value['qty']) ? $value['qty'] : 0;
-                                }
-                            }
-                        }
-                    } else {
-                        $qty = $this->salableQuantity->execute($product->getSku());
-                        foreach ($qty as $value) {
-                            if ($value['stock_id'] == $assignedStockId) {
-                                $stockQty += isset($value['qty']) ? $value['qty'] : 0;
-                            }
-                        }
-
-                    }
-
-                    $stockItem = (int) $stockQty;
-                }
 
                 $priceValidUntil = $currentProduct->getSpecialToDate();
                 $modelAttribute  = $this->helperData->getRichsnippetsConfig('model_value');
@@ -422,11 +388,10 @@ class SeoRender
                 }
                 $modelName = $this->helperData->getRichsnippetsConfig('model_name');
 
-                if ($currentProduct->getImage()) {
-                    $imageUrl = $this->getUrl('pub/media/catalog') . 'product' . $currentProduct->getImage();
-                } else {
-                    $imageUrl = $this->imageHelper->init($currentProduct, 'product_base_image')->getUrl();
-                }
+                $productImage = $currentProduct->getImage();
+                $imageUrl     = $productImage && $productImage !== 'no_selection'
+                    ? $this->getUrl('pub/media/catalog') . 'product' . $productImage
+                    : '';
 
                 $productStructuredData = [
                     '@context'    => 'http://schema.org/',
@@ -440,13 +405,16 @@ class SeoRender
                         '@type'         => 'Offer',
                         'priceCurrency' => $this->_storeManager->getStore()->getCurrentCurrencyCode(),
                         'price'         => $currentProduct->getPriceInfo()->getPrice('final_price')->getValue(),
-                        'itemOffered'   => is_integer($stockItem) ? $stockItem : $stockItem->getQty(),
                         'availability'  => 'http://schema.org/' . $availability,
                         'url'           => $currentProduct->getProductUrl()
-                    ],
-                    $modelName    => (($modelAttribute === 'quantity_and_stock_status' && $modelValue >= 0)
-                        || $modelValue) ? $modelValue : $modelName
+                    ]
                 ];
+                if ($imageUrl === '') {
+                    unset($productStructuredData['image']);
+                }
+                if (($modelAttribute === 'quantity_and_stock_status' && $modelValue >= 0) || $modelValue) {
+                    $productStructuredData[$modelName] = $modelValue;
+                }
                 $productStructuredData = $this->addProductStructuredDataByType(
                     $currentProduct->getTypeId(),
                     $currentProduct,
@@ -462,7 +430,9 @@ class SeoRender
                 }
 
                 $priceValidType = $this->helperData->getRichsnippetsConfig('price_valid_until');
-                if (!empty($priceValidUntil)) {
+                if (!empty($priceValidUntil)
+                    && substr((string) $priceValidUntil, 0, 10) >= date('Y-m-d', $this->_dateTime->gmtTimestamp())
+                ) {
                     $productStructuredData['offers']['priceValidUntil'] = $priceValidUntil;
                 } elseif ($priceValidType !== 'none') {
                     $time = $this->_dateTime->gmtTimestamp();
@@ -508,15 +478,14 @@ class SeoRender
                         }
                     }
 
-                    $productStructuredData['brand']['@type'] = 'Brand';
-                    $productStructuredData['brand']['name']  = (($brandAttribute === 'quantity_and_stock_status'
-                            && $brandValue >= 0) || $brandValue) ? $brandValue : 'Brand';
+                    $brandName = (($brandAttribute === 'quantity_and_stock_status'
+                            && $brandValue >= 0) || $brandValue) ? $brandValue : '';
                     if ($brandAttribute === 'meta_title') {
-                        if ($this->getMetaTitle()) {
-                            $productStructuredData['brand']['name'] = $this->getMetaTitle();
-                        } else {
-                            $productStructuredData['brand']['name'] = $product->getMetaTitle();
-                        }
+                        $brandName = $this->getMetaTitle() ?: $product->getMetaTitle();
+                    }
+                    if ((string) $brandName !== '') {
+                        $productStructuredData['brand']['@type'] = 'Brand';
+                        $productStructuredData['brand']['name']  = $brandName;
                     }
                 }
 
@@ -531,6 +500,9 @@ class SeoRender
                     )->addRateVotes()->setDateOrder();
                 if ($collection->getSize()) {
                     foreach ($collection as $review) {
+                        if ((string) $review->getNickname() === '') {
+                            continue;
+                        }
                         $reviewData = [
                             '@type'  => 'Review',
                             'author' => [
@@ -1047,7 +1019,8 @@ class SeoRender
                 'streetAddress'   => $this->helperData->getInfoConfig('street_address'),
                 'addressLocality' => $this->helperData->getInfoConfig('city'),
                 'addressRegion'   => $this->helperData->getInfoConfig('state_province'),
-                'addressCountry'  => $this->helperData->getConfigValue('general/country/default'),
+                'addressCountry'  => $this->helperData->getConfigValue('general/store_information/country_id')
+                    ?: $this->helperData->getConfigValue('general/country/default'),
                 'postalCode'      => $this->helperData->getInfoConfig('zip_code'),
                 'email'           => $this->helperData->getInfoConfig('email'),
                 'faxNumber'       => $this->helperData->getInfoConfig('fax')

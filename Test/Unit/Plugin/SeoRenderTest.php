@@ -299,6 +299,19 @@ class SeoRenderTest extends TestCase
         );
     }
 
+    public function testShowLocalBussinessStructureDataPrefersStoreInformationCountry(): void
+    {
+        $this->config['info'] = ['business_name' => 'Acme'];
+        $this->config['general'] = [
+            'general/store_information/country_id' => 'GB',
+            'general/country/default' => 'US',
+        ];
+
+        $data = $this->extractJson($this->buildSeoRender()->showLocalBussinessStructureData());
+
+        $this->assertSame('GB', $data['address']['addressCountry']);
+    }
+
     public function testShowLocalBussinessStructureDataHasEmptyImageListWithoutImages(): void
     {
         $this->config['info'] = ['business_name' => 'Acme'];
