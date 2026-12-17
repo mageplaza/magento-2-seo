@@ -622,15 +622,36 @@ class SeoRender
      */
     public function createMerchantReturnPolicy()
     {
-        return [
-            '@type'                => 'MerchantReturnPolicy',
-            'applicableCountry'    => $this->helperData->getReturnPolicyConfig('applicable_country'),
-            'returnPolicyCategory' => self::SCHEMA_URL . $this->helperData->getReturnPolicyConfig('return_policy_category'),
-            'refundType'           => self::SCHEMA_URL . $this->helperData->getReturnPolicyConfig('refund_type'),
-            'returnFees'           => self::SCHEMA_URL . $this->helperData->getReturnPolicyConfig('return_fees'),
-            'returnMethod'         => self::SCHEMA_URL . $this->helperData->getReturnPolicyConfig('return_method'),
-            'returnLabelSource'    => self::SCHEMA_URL . $this->helperData->getReturnPolicyConfig('return_label_source')
+        $category = (string) $this->helperData->getReturnPolicyConfig('return_policy_category');
+        if ($category !== '' && strpos($category, 'MerchantReturn') !== 0) {
+            $category = 'MerchantReturn' . $category;
+        }
+
+        $policy  = ['@type' => 'MerchantReturnPolicy'];
+        $country = $this->helperData->getReturnPolicyConfig('applicable_country');
+        if ($country) {
+            $policy['applicableCountry'] = $country;
+        }
+
+        $enumValues = [
+            'returnPolicyCategory' => $category,
+            'refundType'           => $this->helperData->getReturnPolicyConfig('refund_type'),
+            'returnFees'           => $this->helperData->getReturnPolicyConfig('return_fees'),
+            'returnMethod'         => $this->helperData->getReturnPolicyConfig('return_method'),
+            'returnLabelSource'    => $this->helperData->getReturnPolicyConfig('return_label_source')
         ];
+        foreach ($enumValues as $key => $value) {
+            if ($value) {
+                $policy[$key] = self::SCHEMA_URL . $value;
+            }
+        }
+
+        $returnDays = (int) $this->helperData->getReturnPolicyConfig('merchant_return_days');
+        if ($category === 'MerchantReturnFiniteReturnWindow' && $returnDays > 0) {
+            $policy['merchantReturnDays'] = $returnDays;
+        }
+
+        return $policy;
     }
 
     /**

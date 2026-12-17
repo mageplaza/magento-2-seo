@@ -440,7 +440,8 @@ class SeoRenderTest extends TestCase
     {
         $this->config['return'] = [
             'applicable_country' => 'US',
-            'return_policy_category' => 'MerchantReturnFiniteReturnWindow',
+            'return_policy_category' => 'FiniteReturnWindow',
+            'merchant_return_days' => '30',
             'refund_type' => 'FullRefund',
             'return_fees' => 'FreeReturn',
             'return_method' => 'ReturnByMail',
@@ -456,9 +457,35 @@ class SeoRenderTest extends TestCase
                 'returnFees' => 'https://schema.org/FreeReturn',
                 'returnMethod' => 'https://schema.org/ReturnByMail',
                 'returnLabelSource' => 'https://schema.org/ReturnLabelDownloadAndPrint',
+                'merchantReturnDays' => 30,
             ],
             $this->buildSeoRender()->createMerchantReturnPolicy()
         );
+    }
+
+    public function testCreateMerchantReturnPolicyOmitsEmptyValuesAndDaysOutsideFiniteWindow(): void
+    {
+        $this->config['return'] = [
+            'return_policy_category' => 'UnlimitedWindow',
+            'merchant_return_days' => '30',
+            'refund_type' => 'FullRefund',
+        ];
+
+        $this->assertSame(
+            [
+                '@type' => 'MerchantReturnPolicy',
+                'returnPolicyCategory' => 'https://schema.org/MerchantReturnUnlimitedWindow',
+                'refundType' => 'https://schema.org/FullRefund',
+            ],
+            $this->buildSeoRender()->createMerchantReturnPolicy()
+        );
+    }
+
+    public function testCreateMerchantReturnPolicyOmitsDaysWhenFiniteWindowHasNoDays(): void
+    {
+        $this->config['return'] = ['return_policy_category' => 'FiniteReturnWindow'];
+
+        $this->assertArrayNotHasKey('merchantReturnDays', $this->buildSeoRender()->createMerchantReturnPolicy());
     }
 
     public function testGetProductAndMetaTitleReadFromRegistry(): void
