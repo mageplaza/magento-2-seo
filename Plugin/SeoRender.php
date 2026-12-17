@@ -373,9 +373,9 @@ class SeoRender
 
                 $priceValidUntil = $currentProduct->getSpecialToDate();
                 $modelAttribute  = $this->helperData->getRichsnippetsConfig('model_value');
-                $modelValue      = $product->getResource()
+                $modelValue      = trim((string) $product->getResource()
                     ->getAttribute($modelAttribute)
-                    ->getFrontend()->getValue($product);
+                    ->getFrontend()->getValue($product));
                 if ($modelAttribute === 'quantity_and_stock_status') {
                     $modelValue = $this->helperData->getQtySale($product);
                 }
@@ -390,7 +390,8 @@ class SeoRender
 
                 $productImage = $currentProduct->getImage();
                 $imageUrl     = $productImage && $productImage !== 'no_selection'
-                    ? $this->getUrl('pub/media/catalog') . 'product' . $productImage
+                    ? $this->_storeManager->getStore()->getBaseUrl(UrlInterface::URL_TYPE_MEDIA)
+                        . 'catalog/product' . $productImage
                     : '';
 
                 $productStructuredData = [
@@ -463,9 +464,9 @@ class SeoRender
                 if (!$this->_moduleManager->isEnabled('Mageplaza_Shopbybrand')
                     || !isset($productStructuredData['brand'])) {
                     $brandAttribute = $this->helperData->getRichsnippetsConfig('brand');
-                    $brandValue     = $product->getResource()
+                    $brandValue     = trim((string) $product->getResource()
                         ->getAttribute($brandAttribute)
-                        ->getFrontend()->getValue($product);
+                        ->getFrontend()->getValue($product));
 
                     if ($brandAttribute === 'quantity_and_stock_status') {
                         $brandValue = $this->helperData->getQtySale($product);

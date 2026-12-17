@@ -38,6 +38,7 @@ use Magento\Framework\DataObject;
 use Magento\Framework\Pricing\Amount\AmountInterface;
 use Magento\Framework\Pricing\Price\PriceInterface;
 use Magento\Framework\Pricing\PriceInfoInterface;
+use Magento\Framework\UrlInterface;
 use Magento\GroupedProduct\Model\Product\Type\Grouped;
 use Magento\Review\Model\Rating;
 use Magento\Review\Model\ResourceModel\Review\Collection as ReviewCollection;
@@ -364,12 +365,19 @@ class SeoRenderProductTest extends TestCase
         $store->method('getId')->willReturn(1);
         $store->method('getCurrentCurrencyCode')->willReturn('USD');
         $store->method('getWebsiteId')->willReturn(1);
+        $store->method('getBaseUrl')->willReturnCallback(
+            fn(string $type = UrlInterface::URL_TYPE_LINK): string => $type === UrlInterface::URL_TYPE_MEDIA
+                ? 'https://shop.test/media/'
+                : 'https://shop.test/default/'
+        );
         $this->storeManagerMock->method('getStore')->willReturn($store);
 
         $attributes = [
             'sku' => 'MPN-123',
             'manufacturer' => 'Acme',
             'meta_title' => 'Meta brand',
+            'country_of_manufacture' => ' ',
+            'ean' => ' 4006381333931 ',
         ];
         $resource = $this->createStub(ProductResource::class);
         $resource->method('getAttribute')->willReturnCallback(
@@ -403,7 +411,6 @@ class SeoRenderProductTest extends TestCase
             ['current_product', $product],
             ['meta_title', $options['meta_title'] ?? null],
         ]);
-        $this->urlBuilderMock->method('getUrl')->willReturn('https://shop.test/pub/media/catalog');
         $this->productFactoryMock->method('create')->willReturn($product);
         $this->moduleManagerMock->method('isEnabled')->willReturn(false);
 
@@ -442,7 +449,7 @@ class SeoRenderProductTest extends TestCase
         $this->assertSame('Soft cotton', $data['description']);
         $this->assertSame('TEE-1', $data['sku']);
         $this->assertSame('https://shop.test/tee.html', $data['url']);
-        $this->assertSame('https://shop.test/pub/media/catalogproduct/t/e/tee.jpg', $data['image']);
+        $this->assertSame('https://shop.test/media/catalog/product/t/e/tee.jpg', $data['image']);
         $this->assertSame('MPN-123', $data['mpn']);
         $this->assertSame(['@type' => 'Brand', 'name' => 'Acme'], $data['brand']);
         $this->assertEquals(19.9, $data['offers']['price']);
@@ -483,6 +490,34 @@ class SeoRenderProductTest extends TestCase
         $data = $this->extractJson($render->showProductStructuredData());
 
         $this->assertArrayNotHasKey('gtin13', $data);
+    }
+
+    public function testShowProductStructuredDataOmitsModelAndBrandWhenSelectLabelIsBlank(): void
+    {
+        [$render] = $this->buildProductFlow([
+            'rich' => [
+                'model_value' => 'country_of_manufacture',
+                'model_name' => 'gtin13',
+                'brand' => 'country_of_manufacture',
+            ],
+        ]);
+
+        $data = $this->extractJson($render->showProductStructuredData());
+
+        $this->assertArrayNotHasKey('gtin13', $data);
+        $this->assertArrayNotHasKey('brand', $data);
+    }
+
+    public function testShowProductStructuredDataTrimsModelAndBrandValues(): void
+    {
+        [$render] = $this->buildProductFlow([
+            'rich' => ['model_value' => 'ean', 'model_name' => 'gtin13', 'brand' => 'ean'],
+        ]);
+
+        $data = $this->extractJson($render->showProductStructuredData());
+
+        $this->assertSame('4006381333931', $data['gtin13']);
+        $this->assertSame(['@type' => 'Brand', 'name' => '4006381333931'], $data['brand']);
     }
 
     public function testShowProductStructuredDataMarksUnavailableProductOutOfStock(): void
