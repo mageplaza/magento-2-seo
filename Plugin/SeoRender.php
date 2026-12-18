@@ -24,7 +24,6 @@ use Magento\Catalog\Model\ResourceModel\Product\Attribute\CollectionFactory;
 use Magento\CatalogInventory\Api\Data\StockItemInterface;
 use Magento\CatalogInventory\Api\StockRegistryInterface;
 use Magento\CatalogInventory\Model\Stock\StockItemRepository;
-use Magento\ConfigurableProduct\Model\Product\Type\Configurable;
 use Magento\Framework\App\Request\Http;
 use Magento\Framework\DataObject;
 use Magento\Framework\Event\Manager;
@@ -371,45 +370,12 @@ class SeoRender
 
                 $product      = $this->productFactory->create()->load($productId);
                 $availability = $product->isAvailable() ? 'InStock' : 'OutOfStock';
-                $stockItem    = $this->stockState->getStockItem(
-                    $product->getId(),
-                    $product->getStore()->getWebsiteId()
-                );
-
-                if ($this->sourceItemsBySku->execute($product->getSku())) {
-                    $stockQty        = 0;
-                    $websiteCode     = $this->_storeManager->getWebsite()->getCode();
-                    $assignedStockId = $this->assignedStock->execute($websiteCode);
-
-                    if ($product->getTypeId() === Configurable::TYPE_CODE) {
-                        $typeInstance           = $product->getTypeInstance();
-                        $childProductCollection = $typeInstance->getUsedProducts($product);
-                        foreach ($childProductCollection as $childProduct) {
-                            $qty = $this->salableQuantity->execute($childProduct->getSku());
-                            foreach ($qty as $value) {
-                                if ($value['stock_id'] == $assignedStockId) {
-                                    $stockQty += isset($value['qty']) ? $value['qty'] : 0;
-                                }
-                            }
-                        }
-                    } else {
-                        $qty = $this->salableQuantity->execute($product->getSku());
-                        foreach ($qty as $value) {
-                            if ($value['stock_id'] == $assignedStockId) {
-                                $stockQty += isset($value['qty']) ? $value['qty'] : 0;
-                            }
-                        }
-
-                    }
-
-                    $stockItem = (int) $stockQty;
-                }
 
                 $priceValidUntil = $currentProduct->getSpecialToDate();
                 $modelAttribute  = $this->helperData->getRichsnippetsConfig('model_value');
-                $modelValue      = $product->getResource()
+                $modelValue      = trim((string) $product->getResource()
                     ->getAttribute($modelAttribute)
-                    ->getFrontend()->getValue($product);
+                    ->getFrontend()->getValue($product));
                 if ($modelAttribute === 'quantity_and_stock_status') {
                     $modelValue = $this->helperData->getQtySale($product);
                 }
@@ -422,11 +388,11 @@ class SeoRender
                 }
                 $modelName = $this->helperData->getRichsnippetsConfig('model_name');
 
-                if ($currentProduct->getImage()) {
-                    $imageUrl = $this->getUrl('pub/media/catalog') . 'product' . $currentProduct->getImage();
-                } else {
-                    $imageUrl = $this->imageHelper->init($currentProduct, 'product_base_image')->getUrl();
-                }
+                $productImage = $currentProduct->getImage();
+                $imageUrl     = $productImage && $productImage !== 'no_selection'
+                    ? $this->_storeManager->getStore()->getBaseUrl(UrlInterface::URL_TYPE_MEDIA)
+                        . 'catalog/product' . $productImage
+                    : '';
 
                 $productStructuredData = [
                     '@context'    => 'http://schema.org/',
@@ -440,13 +406,16 @@ class SeoRender
                         '@type'         => 'Offer',
                         'priceCurrency' => $this->_storeManager->getStore()->getCurrentCurrencyCode(),
                         'price'         => $currentProduct->getPriceInfo()->getPrice('final_price')->getValue(),
-                        'itemOffered'   => is_integer($stockItem) ? $stockItem : $stockItem->getQty(),
                         'availability'  => 'http://schema.org/' . $availability,
                         'url'           => $currentProduct->getProductUrl()
-                    ],
-                    $modelName    => (($modelAttribute === 'quantity_and_stock_status' && $modelValue >= 0)
-                        || $modelValue) ? $modelValue : $modelName
+                    ]
                 ];
+                if ($imageUrl === '') {
+                    unset($productStructuredData['image']);
+                }
+                if (($modelAttribute === 'quantity_and_stock_status' && $modelValue >= 0) || $modelValue) {
+                    $productStructuredData[$modelName] = $modelValue;
+                }
                 $productStructuredData = $this->addProductStructuredDataByType(
                     $currentProduct->getTypeId(),
                     $currentProduct,
@@ -462,7 +431,9 @@ class SeoRender
                 }
 
                 $priceValidType = $this->helperData->getRichsnippetsConfig('price_valid_until');
-                if (!empty($priceValidUntil)) {
+                if (!empty($priceValidUntil)
+                    && substr((string) $priceValidUntil, 0, 10) >= date('Y-m-d', $this->_dateTime->gmtTimestamp())
+                ) {
                     $productStructuredData['offers']['priceValidUntil'] = $priceValidUntil;
                 } elseif ($priceValidType !== 'none') {
                     $time = $this->_dateTime->gmtTimestamp();
@@ -493,9 +464,9 @@ class SeoRender
                 if (!$this->_moduleManager->isEnabled('Mageplaza_Shopbybrand')
                     || !isset($productStructuredData['brand'])) {
                     $brandAttribute = $this->helperData->getRichsnippetsConfig('brand');
-                    $brandValue     = $product->getResource()
+                    $brandValue     = trim((string) $product->getResource()
                         ->getAttribute($brandAttribute)
-                        ->getFrontend()->getValue($product);
+                        ->getFrontend()->getValue($product));
 
                     if ($brandAttribute === 'quantity_and_stock_status') {
                         $brandValue = $this->helperData->getQtySale($product);
@@ -508,15 +479,14 @@ class SeoRender
                         }
                     }
 
-                    $productStructuredData['brand']['@type'] = 'Brand';
-                    $productStructuredData['brand']['name']  = (($brandAttribute === 'quantity_and_stock_status'
-                            && $brandValue >= 0) || $brandValue) ? $brandValue : 'Brand';
+                    $brandName = (($brandAttribute === 'quantity_and_stock_status'
+                            && $brandValue >= 0) || $brandValue) ? $brandValue : '';
                     if ($brandAttribute === 'meta_title') {
-                        if ($this->getMetaTitle()) {
-                            $productStructuredData['brand']['name'] = $this->getMetaTitle();
-                        } else {
-                            $productStructuredData['brand']['name'] = $product->getMetaTitle();
-                        }
+                        $brandName = $this->getMetaTitle() ?: $product->getMetaTitle();
+                    }
+                    if ((string) $brandName !== '') {
+                        $productStructuredData['brand']['@type'] = 'Brand';
+                        $productStructuredData['brand']['name']  = $brandName;
                     }
                 }
 
@@ -531,6 +501,9 @@ class SeoRender
                     )->addRateVotes()->setDateOrder();
                 if ($collection->getSize()) {
                     foreach ($collection as $review) {
+                        if ((string) $review->getNickname() === '') {
+                            continue;
+                        }
                         $reviewData = [
                             '@type'  => 'Review',
                             'author' => [
@@ -650,15 +623,36 @@ class SeoRender
      */
     public function createMerchantReturnPolicy()
     {
-        return [
-            '@type'                => 'MerchantReturnPolicy',
-            'applicableCountry'    => $this->helperData->getReturnPolicyConfig('applicable_country'),
-            'returnPolicyCategory' => self::SCHEMA_URL . $this->helperData->getReturnPolicyConfig('return_policy_category'),
-            'refundType'           => self::SCHEMA_URL . $this->helperData->getReturnPolicyConfig('refund_type'),
-            'returnFees'           => self::SCHEMA_URL . $this->helperData->getReturnPolicyConfig('return_fees'),
-            'returnMethod'         => self::SCHEMA_URL . $this->helperData->getReturnPolicyConfig('return_method'),
-            'returnLabelSource'    => self::SCHEMA_URL . $this->helperData->getReturnPolicyConfig('return_label_source')
+        $category = (string) $this->helperData->getReturnPolicyConfig('return_policy_category');
+        if ($category !== '' && strpos($category, 'MerchantReturn') !== 0) {
+            $category = 'MerchantReturn' . $category;
+        }
+
+        $policy  = ['@type' => 'MerchantReturnPolicy'];
+        $country = $this->helperData->getReturnPolicyConfig('applicable_country');
+        if ($country) {
+            $policy['applicableCountry'] = $country;
+        }
+
+        $enumValues = [
+            'returnPolicyCategory' => $category,
+            'refundType'           => $this->helperData->getReturnPolicyConfig('refund_type'),
+            'returnFees'           => $this->helperData->getReturnPolicyConfig('return_fees'),
+            'returnMethod'         => $this->helperData->getReturnPolicyConfig('return_method'),
+            'returnLabelSource'    => $this->helperData->getReturnPolicyConfig('return_label_source')
         ];
+        foreach ($enumValues as $key => $value) {
+            if ($value) {
+                $policy[$key] = self::SCHEMA_URL . $value;
+            }
+        }
+
+        $returnDays = (int) $this->helperData->getReturnPolicyConfig('merchant_return_days');
+        if ($category === 'MerchantReturnFiniteReturnWindow' && $returnDays > 0) {
+            $policy['merchantReturnDays'] = $returnDays;
+        }
+
+        return $policy;
     }
 
     /**
@@ -1047,7 +1041,8 @@ class SeoRender
                 'streetAddress'   => $this->helperData->getInfoConfig('street_address'),
                 'addressLocality' => $this->helperData->getInfoConfig('city'),
                 'addressRegion'   => $this->helperData->getInfoConfig('state_province'),
-                'addressCountry'  => $this->helperData->getConfigValue('general/country/default'),
+                'addressCountry'  => $this->helperData->getConfigValue('general/store_information/country_id')
+                    ?: $this->helperData->getConfigValue('general/country/default'),
                 'postalCode'      => $this->helperData->getInfoConfig('zip_code'),
                 'email'           => $this->helperData->getInfoConfig('email'),
                 'faxNumber'       => $this->helperData->getInfoConfig('fax')
